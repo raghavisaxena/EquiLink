@@ -57,6 +57,69 @@ export const useVoiceAssistant = (): UseVoiceAssistantReturn => {
   const recognitionRef = useRef<SpeechRecognition | null>(null);
   const synthesisRef = useRef<SpeechSynthesisUtterance | null>(null);
 
+  // Convert spoken punctuation/symbols to actual characters
+  const convertSpokenToSymbols = (text: string): string => {
+    const replacements: { [key: string]: string } = {
+      // Email symbols
+      ' at ': '@',
+      ' dot ': '.',
+      ' underscore ': '_',
+      ' dash ': '-',
+      ' hyphen ': '-',
+      
+      // Common punctuation
+      ' period ': '.',
+      ' comma ': ',',
+      ' question mark ': '?',
+      ' exclamation mark ': '!',
+      ' exclamation point ': '!',
+      ' colon ': ':',
+      ' semicolon ': ';',
+      ' apostrophe ': "'",
+      ' quote ': '"',
+      ' quotation mark ': '"',
+      
+      // Special characters
+      ' hash ': '#',
+      ' hashtag ': '#',
+      ' dollar ': '$',
+      ' dollar sign ': '$',
+      ' percent ': '%',
+      ' ampersand ': '&',
+      ' asterisk ': '*',
+      ' star ': '*',
+      ' plus ': '+',
+      ' equals ': '=',
+      ' slash ': '/',
+      ' backslash ': '\\',
+      ' pipe ': '|',
+      
+      // Brackets
+      ' open parenthesis ': '(',
+      ' close parenthesis ': ')',
+      ' left parenthesis ': '(',
+      ' right parenthesis ': ')',
+      ' open bracket ': '[',
+      ' close bracket ': ']',
+      ' left bracket ': '[',
+      ' right bracket ': ']',
+      ' open brace ': '{',
+      ' close brace ': '}',
+      ' left brace ': '{',
+      ' right brace ': '}',
+    };
+
+    let result = ` ${text} `; // Add spaces for boundary matching
+    
+    // Apply all replacements
+    for (const [spoken, symbol] of Object.entries(replacements)) {
+      const regex = new RegExp(spoken, 'gi');
+      result = result.replace(regex, symbol);
+    }
+    
+    return result.trim();
+  };
+
   // Get Speech Recognition API (handle browser differences)
   const getSpeechRecognition = (): SpeechRecognition | null => {
     if (typeof window === "undefined") return null;
@@ -174,9 +237,11 @@ export const useVoiceAssistant = (): UseVoiceAssistantReturn => {
           setIsListening(false);
           if (timeoutId) clearTimeout(timeoutId);
           
-          const normalizedText = finalTranscript.trim().toLowerCase();
+          const normalizedText = finalTranscript.trim();
           if (normalizedText) {
-            resolve(normalizedText);
+            // Convert spoken punctuation to symbols
+            const convertedText = convertSpokenToSymbols(normalizedText);
+            resolve(convertedText);
           } else {
             reject(new Error("No speech detected"));
           }
@@ -186,9 +251,15 @@ export const useVoiceAssistant = (): UseVoiceAssistantReturn => {
           setIsListening(false);
           if (timeoutId) clearTimeout(timeoutId);
           
+          // Don't throw error for no-speech, just log it
           if (event.error === "no-speech") {
-            reject(new Error("No speech detected"));
+            console.log("⚠️ No speech detected, please try again");
+            resolve(""); // Return empty string instead of rejecting
+          } else if (event.error === "aborted") {
+            console.log("⚠️ Speech recognition aborted");
+            resolve(""); // Return empty string instead of rejecting
           } else {
+            console.error("❌ Recognition error:", event.error);
             reject(new Error(`Recognition error: ${event.error}`));
           }
         };

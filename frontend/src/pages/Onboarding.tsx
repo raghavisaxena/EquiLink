@@ -10,6 +10,8 @@ import { GraduationCap, Briefcase, User, Users, Mic } from "lucide-react";
 import { toast } from "sonner";
 import { useVoiceAssistant } from "@/hooks/useVoiceAssistant";
 import { VoiceIndicator } from "@/components/VoiceIndicator";
+import { auth, db } from "@/firebaseConfig";
+import { doc, setDoc, getDoc } from "firebase/firestore";
 
 type UserType = "student" | "employee" | "teacher" | "other";
 type Disability = "hearing" | "speech" | "visual" | "motor" | "cognitive";
@@ -22,6 +24,17 @@ const Onboarding = () => {
   const [hasDisability, setHasDisability] = useState<string>("");
   const [selectedDisabilities, setSelectedDisabilities] = useState<Disability[]>([]);
   const voiceProcessedRef = useRef(false);
+
+  // Check if user is logged in
+  useEffect(() => {
+    const unsubscribe = auth.onAuthStateChanged((user) => {
+      if (!user) {
+        navigate("/login");
+      }
+    });
+
+    return () => unsubscribe();
+  }, [navigate]);
 
   const userTypeOptions = [
     { value: "student" as UserType, label: "Student", icon: GraduationCap, emoji: "🎓" },
@@ -38,17 +51,20 @@ const Onboarding = () => {
     { value: "cognitive" as Disability, label: "Cognitive Disability", emoji: "💭", description: "Simplified interface with tooltips" },
   ];
 
-  const handleNext = () => {
+  const handleNext = async () => {
     if (step === 1 && !userType) {
       toast.error("Please select your role");
+      await speak("Please select your role to continue");
       return;
     }
     if (step === 2 && !hasDisability) {
       toast.error("Please select an option");
+      await speak("Please select an option to continue");
       return;
     }
     if (step === 3 && hasDisability === "yes" && selectedDisabilities.length === 0) {
       toast.error("Please select at least one accessibility need");
+      await speak("Please select at least one accessibility need to continue");
       return;
     }
 
@@ -58,21 +74,71 @@ const Onboarding = () => {
     }
 
     if (step < (hasDisability === "yes" ? 4 : 3)) {
-      setStep(step + 1);
+      // Speak next step instructions
+      const nextStep = step + 1;
+      if (nextStep === 2) {
+        await speak("Next step: Do you need any accessibility features? Please select Yes or No.");
+      } else if (nextStep === 3) {
+        await speak("Next step: Please select your accessibility needs from the available options.");
+      } else if (nextStep === 4) {
+        await speak("Final step: Review your preferences and complete setup.");
+      }
+      setStep(nextStep);
     } else {
       handleComplete();
     }
   };
 
-  const handleComplete = () => {
-    const preferences = {
-      userType,
-      hasDisability: hasDisability === "yes",
-      disabilities: selectedDisabilities,
-    };
-    localStorage.setItem("userPreferences", JSON.stringify(preferences));
-    toast.success("Preferences saved! Welcome to EquiLink");
-    navigate("/");
+  const handleComplete = async () => {
+    try {
+      const user = auth.currentUser;
+      if (!user) {
+        toast.error("Please log in first");
+        navigate("/login");
+        return;
+      }
+
+      const preferences = {
+        userType,
+        hasDisability: hasDisability === "yes",
+        disabilities: selectedDisabilities,
+        onboardingComplete: true,
+      };
+
+      console.log("Saving preferences:", preferences);
+      
+      // Save to Firestore
+      await setDoc(doc(db, "users", user.uid), {
+        ...preferences,
+        email: user.email,
+        displayName: user.displayName || "",
+        createdAt: new Date().toISOString(),
+      }, { merge: true });
+
+      console.log("Preferences saved to Firestore");
+
+      // Verify the document was saved by reading it back
+      const userDoc = await getDoc(doc(db, "users", user.uid));
+      if (!userDoc.exists() || !userDoc.data().onboardingComplete) {
+        throw new Error("Failed to verify onboarding completion");
+      }
+
+      // Also save to localStorage for backward compatibility
+      localStorage.setItem("userPreferences", JSON.stringify(preferences));
+      
+      console.log("Navigating to home page...");
+      toast.success("Preferences saved! Welcome to EquiLink");
+      
+      // Navigate immediately
+      navigate("/home", { replace: true });
+    } catch (error: any) {
+      console.error("Error saving preferences:", error);
+      toast.error(`Failed to save preferences: ${error.message}`);
+      
+      // Navigate anyway if it's just a save error
+      console.log("Attempting navigation despite error...");
+      navigate("/home", { replace: true });
+    }
   };
 
   const toggleDisability = (disability: Disability) => {
@@ -144,8 +210,12 @@ const Onboarding = () => {
             toast.error("I didn't understand. Please try again.");
             voiceProcessedRef.current = false;
           }
-        } catch (error) {
+        } catch (error: any) {
           console.error("Voice recognition error:", error);
+          // Only show error if it's not a timeout or "no speech" error
+          if (error.message && !error.message.includes("No speech detected") && !error.message.includes("timeout")) {
+            toast.error("Voice recognition failed. Please use the form instead.");
+          }
           voiceProcessedRef.current = false;
         }
       };
@@ -175,23 +245,52 @@ const Onboarding = () => {
               if (mappedYesNo === "yes") {
                 setStep(3);
               } else {
-                // Call handleComplete directly
-                const preferences = {
-                  userType,
-                  hasDisability: false,
-                  disabilities: [],
-                };
-                localStorage.setItem("userPreferences", JSON.stringify(preferences));
-                toast.success("Preferences saved! Welcome to EquiLink");
-                navigate("/");
+                // Call handleComplete directly for users with no disability
+                const user = auth.currentUser;
+                if (user) {
+                  const preferences = {
+                    userType,
+                    hasDisability: false,
+                    disabilities: [],
+                    onboardingComplete: true,
+                  };
+                  
+                  setDoc(doc(db, "users", user.uid), {
+                    ...preferences,
+                    email: user.email,
+                    displayName: user.displayName || "",
+                    createdAt: new Date().toISOString(),
+                  }).then(async () => {
+                    // Verify the document was saved
+                    const userDoc = await getDoc(doc(db, "users", user.uid));
+                    if (userDoc.exists() && userDoc.data().onboardingComplete) {
+                      localStorage.setItem("userPreferences", JSON.stringify(preferences));
+                      toast.success("Preferences saved! Welcome to InclusiveMeet");
+                      setTimeout(() => {
+                        navigate("/home");
+                      }, 100);
+                    } else {
+                      throw new Error("Failed to verify onboarding completion");
+                    }
+                  }).catch((error) => {
+                    console.error("Error saving preferences:", error);
+                    toast.error("Failed to save preferences. Please try again.");
+                  });
+                } else {
+                  navigate("/login");
+                }
               }
             }, 1000);
           } else {
             toast.error("I didn't understand. Please say Yes or No.");
             voiceProcessedRef.current = false;
           }
-        } catch (error) {
+        } catch (error: any) {
           console.error("Voice recognition error:", error);
+          // Only show error if it's not a timeout or "no speech" error
+          if (error.message && !error.message.includes("No speech detected") && !error.message.includes("timeout")) {
+            toast.error("Voice recognition failed. Please use the form instead.");
+          }
           voiceProcessedRef.current = false;
         }
       };
@@ -224,15 +323,19 @@ const Onboarding = () => {
             toast.error("I didn't understand. Please try again.");
             voiceProcessedRef.current = false;
           }
-        } catch (error) {
+        } catch (error: any) {
           console.error("Voice recognition error:", error);
+          // Only show error if it's not a timeout or "no speech" error
+          if (error.message && !error.message.includes("No speech detected") && !error.message.includes("timeout")) {
+            toast.error("Voice recognition failed. Please use the form instead.");
+          }
           voiceProcessedRef.current = false;
         }
       };
       
       processStep3();
     }
-  }, [step, hasDisability, speak, listen]);
+  }, [step, speak, listen]);
 
   // Handle voice input for step 4
   useEffect(() => {
@@ -245,28 +348,34 @@ const Onboarding = () => {
             selectedDisabilities.length > 0 
               ? `Your accessibility needs are: ${selectedDisabilities.join(", ")}.`
               : "No specific accessibility needs selected."
-          } Say 'Go to home page' to continue.`;
+          } Say 'complete' or 'continue' or click the button to go to the home page.`;
           
           await speak(summaryText);
           
           const answer = await listen({ timeout: 10000 });
           const normalized = normalizeSpokenText(answer);
           
-          if (normalized.includes("go to home") || normalized.includes("home page") || normalized.includes("home")) {
-            handleComplete();
+          if (normalized.includes("complete") || normalized.includes("continue") || 
+              normalized.includes("home") || normalized.includes("finish") || 
+              normalized.includes("done")) {
+            await handleComplete();
           } else {
-            toast.info("Say 'Go to home page' to continue, or click the button.");
+            toast.info("Say 'complete' or 'continue' to proceed, or click the button.");
             voiceProcessedRef.current = false;
           }
-        } catch (error) {
+        } catch (error: any) {
           console.error("Voice recognition error:", error);
+          // Only show error if it's not a timeout or "no speech" error
+          if (error.message && !error.message.includes("No speech detected") && !error.message.includes("timeout")) {
+            toast.error("Voice recognition failed. Please use the form instead.");
+          }
           voiceProcessedRef.current = false;
         }
       };
       
       processStep4();
     }
-  }, [step, userType, selectedDisabilities, speak, listen]);
+  }, [step, userType, selectedDisabilities, speak, listen, handleComplete]);
 
   // Reset voice processed flag when step changes
   useEffect(() => {
@@ -308,12 +417,20 @@ const Onboarding = () => {
       } else if (step === 4) {
         const answer = await listen({ timeout: 10000 });
         const normalized = normalizeSpokenText(answer);
-        if (normalized.includes("go to home") || normalized.includes("home page") || normalized.includes("home")) {
-          handleComplete();
+        if (normalized.includes("complete") || normalized.includes("continue") || 
+            normalized.includes("home") || normalized.includes("finish") || 
+            normalized.includes("done")) {
+          await handleComplete();
+        } else {
+          toast.error("Please say 'complete' or 'continue' to proceed.");
         }
       }
-    } catch (error) {
+    } catch (error: any) {
       console.error("Voice recognition error:", error);
+      // Only show error if it's not a timeout or "no speech" error
+      if (error.message && !error.message.includes("No speech detected") && !error.message.includes("timeout")) {
+        toast.error("Voice recognition failed. Please use the form instead.");
+      }
     }
   };
 
@@ -546,20 +663,16 @@ const Onboarding = () => {
                   </div>
                 </div>
 
-                <div className="flex gap-3">
-                  <Button onClick={handleComplete} className="flex-1 h-12 text-lg" size="lg">
-                    Go to Home Page
-                  </Button>
-                  <Button
-                    onClick={handleManualListen}
-                    variant="outline"
-                    className="h-12 px-4"
-                    size="lg"
-                    aria-label="Use voice input"
-                  >
-                    <Mic className={`w-5 h-5 ${isListening ? "text-primary" : ""}`} />
-                  </Button>
-                </div>
+                <Button 
+                  onClick={() => {
+                    console.log("Complete button clicked - saving and navigating");
+                    handleComplete();
+                  }} 
+                  className="w-full h-12 text-lg" 
+                  size="lg"
+                >
+                  Complete
+                </Button>
               </Card>
             </motion.div>
           )}

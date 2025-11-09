@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { useNavigate } from "react-router-dom";
 import {
   Dialog,
   DialogContent,
@@ -16,18 +17,28 @@ interface JoinMeetingModalProps {
 }
 
 const JoinMeetingModal = ({ open, onOpenChange }: JoinMeetingModalProps) => {
+  const navigate = useNavigate();
   const [meetingCode, setMeetingCode] = useState("");
 
   const handleJoin = () => {
-    if (!meetingCode.trim()) {
+    let code = meetingCode.trim();
+    
+    // Extract meeting ID from URL if pasted
+    if (code.includes("/meeting/")) {
+      code = code.split("/meeting/")[1].split("?")[0].split("#")[0];
+    }
+    
+    if (!code) {
       toast.error("Please enter a meeting code");
       return;
     }
+    
     toast.success("Joining meeting...", {
-      description: `Code: ${meetingCode}`,
+      description: `Code: ${code}`,
     });
     onOpenChange(false);
     setMeetingCode("");
+    navigate(`/meeting/${code}`);
   };
 
   return (
